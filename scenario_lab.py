@@ -3,7 +3,6 @@ import json
 import math
 import os
 import re
-from hashlib import sha256
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 
@@ -24,6 +23,7 @@ METRICS = {
     "Reserve Cash": "Cash available to meet obligations and absorb shocks. It can change even when earnings rise.",
 }
 TRIALS = 10_000
+SIGNAL_THRESHOLD = .60
 
 
 def number(value, low, high):
@@ -122,17 +122,36 @@ def bootstrap(prices, start, cases):
     chances = np.array([case[1] for case in cases], dtype=float)
     shocks = np.array([case[2] for case in cases]) / 100
     event = ordinary * (1 + rng.choice(shocks, size=TRIALS, p=chances / chances.sum()))
+    paths = np.array([ordinary, event])
+    flat = np.isclose(paths, start, rtol=1e-12, atol=0)
+    relative_flat = np.isclose(event, ordinary, rtol=1e-12, atol=0)
+    impact = {
+        "higher": float(np.mean((event > ordinary) & ~relative_flat)),
+        "lower": float(np.mean((event < ordinary) & ~relative_flat)),
+        "same": float(np.mean(relative_flat)),
+    }
     return pd.DataFrame({
         "Model": ["History only", "History + event assumptions"],
-        "10th percentile": np.quantile([ordinary, event], .10, axis=1),
-        "Median": np.quantile([ordinary, event], .50, axis=1),
-        "90th percentile": np.quantile([ordinary, event], .90, axis=1),
-    })
+        "Finishes above start": np.mean((paths > start) & ~flat, axis=1),
+        "Finishes below start": np.mean((paths < start) & ~flat, axis=1),
+        "Finishes at start": np.mean(flat, axis=1),
+        "10th percentile": np.quantile(paths, .10, axis=1),
+        "Median": np.quantile(paths, .50, axis=1),
+        "90th percentile": np.quantile(paths, .90, axis=1),
+    }), impact
 
 
-def render_scenario(ticker):
+def scenario_signal(event_result, impact):
+    if event_result["Finishes above start"] >= SIGNAL_THRESHOLD and impact["higher"] > impact["lower"]:
+        return "Buy"
+    if event_result["Finishes below start"] >= SIGNAL_THRESHOLD and impact["lower"] > impact["higher"]:
+        return "Sell"
+    return "Hold"
+
+
+def render_scenario(ticker, adp_base_value=None, adp_entry_ceiling=None):
     st.header("What if something changes at the company?")
-    st.write("Describe an event, check the assumptions, and see how they change the simulated share prices.")
+    st.write("Ask how a change could affect the stock. See the simulated odds and what could drive the price in either direction.")
     try:
         prices = pd.read_csv(CLOSES, parse_dates=["date"], index_col="date")[ticker]
         if prices.empty or not np.isfinite(prices).all() or (prices <= 0).any():
@@ -161,12 +180,16 @@ def render_scenario(ticker):
             "one-year scenarios. If the question is unrelated to the company, explain the lack of a clear "
             "connection and use neutral shocks. You cannot verify current facts. Discuss possible mechanisms "
             "conditionally without inventing people, current metrics, or announced events. Return JSON only "
-            "keyed Downside, Middle, Upside, each with reason (short answer tied to the question), chance "
+            "keyed Downside, Middle, Upside, each with reason (a short event-to-business-to-share-price "
+            "explanation tied to the question), chance "
             "(percentage from 0 to 100, sum 100), shock (percentage applied to the historical price path, "
             "-90 through 100, ordered lowest to highest), and fundamentals (object with exactly the metric "
             "names supplied below). Each metric value should explain whether it would rise, fall, be broadly "
             "unchanged, or be uncertain, and give the reason in plain English. Do not fabricate numerical "
-            "fundamentals. Treat chances and shocks as illustrative assumptions. Input: "
+            "fundamentals. Consider both favorable and unfavorable channels, especially when the effect "
+            "is mixed or unclear. Use shocks that reflect the question: multiple cases may move in the "
+            "same direction, and a direction with no plausible link should be described as such. "
+            "Treat chances and shocks as illustrative assumptions. Input: "
             + json.dumps(dict(ticker=ticker, question=event, metrics=METRICS))
         )
         try:
@@ -190,7 +213,7 @@ def render_scenario(ticker):
         return
     saved_event, cases = st.session_state.get(key, (
         "Example: What if demand changes?", [
-            ("Demand softens and fixed costs squeeze margins.", 25, -10, {
+            ("Demand softens and fixed costs squeeze margins.", 25, -25, {
                 "EPS": "Falls as weaker sales and fixed costs squeeze profit.",
                 "FCF": "Falls if lower operating cash receipts outweigh spending cuts.",
                 "WACC": "Could rise if investors see higher business risk.",
@@ -199,7 +222,7 @@ def render_scenario(ticker):
             }),
             ("Demand and margins stay close to plan.", 50, 0,
              dict.fromkeys(METRICS, "Broadly unchanged if operating and financing conditions stay near plan.")),
-            ("Demand improves and margins widen.", 25, 10, {
+            ("Demand improves and margins widen.", 25, 5, {
                 "EPS": "Rises if additional sales lift profit.",
                 "FCF": "Could rise if extra operating cash exceeds investment needs.",
                 "WACC": "Could stay steady if financing costs and risk estimates are unchanged.",
@@ -220,28 +243,75 @@ def render_scenario(ticker):
          **{name: case[3][metric] for name, case in zip(OUTCOMES, cases)}}
         for metric, definition in METRICS.items()
     ]))
-    st.caption("These effects explain the scenario. The simulation uses the editable price shocks below.")
-    version = sha256(json.dumps([ticker, saved_event, cases]).encode()).hexdigest()
-    with st.form(f"simulate_{ticker}"):
-        edited = []
-        for name, (_, chance, shock, _) in zip(OUTCOMES, cases):
-            st.write(name)
-            cols = st.columns(2)
-            edited.append((cols[0].number_input(f"{name} chance (%)", 0.0, 100.0, float(chance),
-                                                       key=f"{version}_{name}_chance"),
-                           cols[1].number_input(f"{name} price shock (%)", -90.0, 100.0, float(shock),
-                                                key=f"{version}_{name}_shock")))
-        run = st.form_submit_button("Run 10,000 simulations")
-    if run:
-        try:
-            reviewed = parse_outcomes(json.dumps({
-                name: dict(reason=case[0], chance=chance, shock=shock, fundamentals=case[3])
-                for name, case, (chance, shock) in zip(OUTCOMES, cases, edited)
-            }))
-            results = bootstrap(prices, start, reviewed)
-        except ValueError as error:
-            st.error(str(error))
-        else:
-            st.dataframe(results.style.format({col: "${:,.2f}" for col in results.columns[1:]}), hide_index=True)
-            st.caption("The simulation resamples historical 12-month price changes and applies the selected event "
-                       "shocks. Overlapping historical windows and subjective event assumptions limit the result.")
+    st.subheader("Simulated odds over the next 12 months")
+    try:
+        results, impact = bootstrap(prices, start, cases)
+    except ValueError as error:
+        st.error(str(error))
+        return
+    event_result = results.iloc[1]
+    up, down, flat = st.columns(3)
+    up.metric("Price rises", f"{event_result['Finishes above start']:.1%}")
+    down.metric("Price falls", f"{event_result['Finishes below start']:.1%}")
+    flat.metric("Price unchanged", f"{event_result['Finishes at start']:.1%}")
+    st.caption(f"Compared with the chosen starting price in {TRIALS:,} simulated outcomes.")
+
+    st.subheader("How the event could help or hurt")
+    st.caption("These odds compare each event run with the same historical draw without the event.")
+    for label, direction, sign in (("Could help", "higher", 1), ("Could hurt", "lower", -1)):
+        st.markdown(f"**{label} · {impact[direction]:.1%} of simulated runs**")
+        reasons = [reason for reason, chance, shock, _ in cases if chance > 0 and shock * sign > 0]
+        for reason in reasons:
+            st.text(reason)
+        if not reasons:
+            st.caption("The supplied assumptions include no price impact in this direction.")
+    st.caption(f"No event effect in {impact['same']:.1%} of simulated runs.")
+    if impact["higher"] and impact["lower"]:
+        st.info("The event has mixed effects in the model. Review both paths before drawing a conclusion.")
+    elif impact["lower"]:
+        st.info("The modeled event adds downside. Use this as a reason to examine the risk before proceeding.")
+    elif impact["higher"]:
+        st.info("The modeled event adds upside. Check the assumptions alongside the valuation and portfolio rules.")
+    else:
+        st.info("The modeled event leaves the historical price paths unchanged.")
+
+    st.subheader("Paper-review signal")
+    odds = event_result[["Finishes above start", "Finishes below start", "Finishes at start"]]
+    st.bar_chart(pd.DataFrame({"Outcome": ["Rise", "Fall", "Unchanged"],
+                              "Share of runs (%)": odds.to_numpy(dtype=float) * 100}),
+                 x="Outcome", y="Share of runs (%)", horizontal=True)
+    signal = scenario_signal(event_result, impact)
+    if signal == "Buy":
+        st.success("BUY · Review a possible entry")
+    elif signal == "Sell":
+        st.error("SELL · Review an existing paper position")
+    else:
+        st.info("HOLD · Wait for a clearer signal")
+    st.caption("Buy or Sell requires at least 60% of simulated prices to move in that direction from "
+               "the starting price and the event to favor that direction over the opposite. "
+               "Portfolio limits and the existing valuation screen are separate checks.")
+    if ticker == "ADP" and adp_base_value is not None and adp_entry_ceiling is not None:
+        factor = 1 + sum(chance * shock for _, chance, shock, _ in cases) / 10_000
+        fair, entry = st.columns(2)
+        fair.metric("Scenario-adjusted ADP fair-price estimate", f"${adp_base_value * factor:,.2f}")
+        entry.metric("ADP entry price to review", f"${adp_entry_ceiling * factor:,.2f}",
+                     delta=f"{factor - 1:+.1%} vs original ceiling")
+        st.caption("This sensitivity scales the saved DCF value and ceiling by the weighted event shock. "
+                   "The stock-pick screen uses it only after you apply it. The portfolio risk checks still apply.")
+        if st.button("Apply scenario ceiling to ADP"):
+            st.session_state["adp_ceiling_scenario"] = (saved_event, factor)
+            st.rerun()
+    elif signal != "Hold":
+        st.metric("Simulated median price for review", f"${event_result['Median']:,.2f}")
+        st.caption(f"A modeled 12-month price reference. A fundamental fair price requires a valuation for {ticker}.")
+
+    with st.expander("Simulation details and assumptions"):
+        formats = {col: "{:.1%}" for col in results.columns[1:4]}
+        formats.update({col: "${:,.2f}" for col in results.columns[4:]})
+        st.dataframe(results.style.format(formats), hide_index=True)
+        st.dataframe(pd.DataFrame([
+            {"Case": name, "Assumed weight": f"{chance:g}%", "Assumed price impact": f"{shock:+g}%"}
+            for name, (_, chance, shock, _) in zip(OUTCOMES, cases)
+        ]), hide_index=True)
+    st.caption("These are conditional estimates. The model resamples historical 12-month price changes "
+               "and applies illustrative event assumptions. The odds depend on those assumptions.")

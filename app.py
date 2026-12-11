@@ -47,6 +47,7 @@ st.caption('Monitor feasibility, sleeve movement and realized costs. Stop if a s
 st.subheader('ADP valuation and paper-pilot eligibility')
 adp_eligible = False
 entry_ceiling = None
+original_entry_ceiling = None
 adp_price = st.sidebar.number_input('ADP scenario price (USD/share)', min_value=0.01,
                                     max_value=1_000_000.0, step=1.0, key='adp_price')
 try:
@@ -59,16 +60,28 @@ except (OSError, KeyError, TypeError, ValueError):
     st.error('ADP valuation evidence is unavailable or invalid. Hold ADP out of the paper pilot.')
 else:
     # Carry the earlier 20% base-case margin of safety into the investment screen.
-    entry_ceiling = min(0.80 * base_value, downside_value)
+    original_entry_ceiling = min(0.80 * base_value, downside_value)
+    active_scenario = st.session_state.get('adp_ceiling_scenario')
+    entry_ceiling = original_entry_ceiling
+    if active_scenario is not None:
+        question, factor = active_scenario
+        entry_ceiling *= factor
     st.write(f'October 16 ADP valuation: ${base_value:,.2f} base and ${downside_value:,.2f} downside per share. '
              f'Paper-candidate ceiling: ${entry_ceiling:,.2f}.')
+    if active_scenario is not None:
+        st.caption(f'Scenario ceiling active. Original ceiling: ${original_entry_ceiling:,.2f}. '
+                   f'Applied adjustment: {factor - 1:+.1%}.')
+        st.text(question)
+    if st.button('Reset to original ADP DCF assumptions', disabled=active_scenario is None):
+        del st.session_state['adp_ceiling_scenario']
+        st.rerun()
     if adp_price <= entry_ceiling:
         adp_eligible = True
         st.success('ADP clears the valuation screen. Complete the evidence review before advancing.')
     else:
         st.info('ADP fails the valuation screen. Keep the paper pilot ETF-only at this price.')
         st.caption(f'Why it failed: the hypothetical price of ${adp_price:,.2f} is above the '
-                   f'${entry_ceiling:,.2f} ceiling from the ADP valuation.')
+                   f'active ceiling of ${entry_ceiling:,.2f}.')
     st.caption('The price control starts at the October 16 reference close. The screen requires a 20% '
                'discount to base value and a price at or below downside value. ADP is outside the ETF '
                'optimizer. Use the hypothetical risk comparison below before assigning any paper weight.')
@@ -156,7 +169,7 @@ else:
         for label, field in (('Benefit', 'benefit'), ('Concern', 'concern'), ('Next check', 'next_check')):
             st.text(f'{label}: {review[field]}')
 
-render_scenario(ticker)
+render_scenario(ticker, base_value if original_entry_ceiling is not None else None, original_entry_ceiling)
 
 with st.expander('AI evidence review for ADP diligence', expanded=adp_eligible):
     st.caption('The model proposes a diligence check. An analyst must verify the evidence and accept '

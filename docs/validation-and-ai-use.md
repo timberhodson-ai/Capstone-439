@@ -70,3 +70,30 @@ The student reported the test portfolio figures. The starting figures are from t
 
 The prediction and the initial observation were received together. A GitHub commit containing the prediction before the run has not been verified.
 
+## Locked Changed-Input Record — ADP weight from 5% to 3%
+
+**Student-authored prediction (verbatim).**
+
+> I predict that if we are at a price of $140 dollars for ADP and I shift the weight if it from 5% to 3% that it will actually raise the volatility and lower the returns than if we had it at 5% for the price. I would suggest that it would also raise the loss %in a 12 month period as well.
+
+**Student's predicted committee action (verbatim).**
+
+> At that 3% mix, i think the committee will seek out other ways to diversify than just ETF's similar to this example of ADP as opposed to the just simple way of having etf's. They may also consider bonds as a way to keep their losses lower and bring them down to that 7% limit.
+
+**Before the run:** Keep ADP at the hypothetical $140 price and hold the other app settings fixed. Save the prediction and predicted committee action in a GitHub commit before running the test.
+
+**Student-reported results.** The 3% ADP mix showed a 12.70% estimated annual return after costs, 14.87% annualized volatility, and a −18.92% worst rolling 12-month return. The app displayed changes of −0.08, −0.12, and +0.81 percentage points, respectively, relative to the fixed ETF portfolio.
+
+| Measure | 5% ADP | 3% ADP |
+| --- | ---: | ---: |
+| Estimated annual return after costs | 12.65% | 12.70% |
+| Annualized volatility | 14.81% | 14.87% |
+| Worst rolling 12-month return | −18.38% | −18.92% |
+| 7% loss check | Fail | Fail |
+
+**Prediction check.** Reducing the ADP weight raised volatility and worsened the worst 12-month loss, as predicted. Estimated annual return rose slightly, contrary to the prediction. The 3% mix still improved the worst historical loss compared with the ETF reference, but the improvement was smaller than at 5%.
+
+**Decision implication.** The smaller position still fails the loss limit, so the test does not support committing live money. It gives the committee a reason to evaluate other mixes, including bonds, in a separate test. No bond allocation was tested here.
+
+**Pre-run GitHub commit:** [56aaca9](https://github.com/timberhodson-ai/Capstone-439/commit/56aaca9326ea63f16814144d394c24f639e8c17b). The student confirmed this commit was made before running the 3% ADP test.
+
